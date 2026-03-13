@@ -6,3 +6,6 @@ __pycache__/
 films.duckdb
 *.wal
 dataset/
+.vscode
+wymagania.txt
+testy.py
