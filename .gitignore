@@ -5,7 +5,6 @@ __pycache__/
 .env
 films.duckdb
 *.wal
-dataset/
 .vscode
 wymagania.txt
-testy.py
+.ipynb_checkpoints/

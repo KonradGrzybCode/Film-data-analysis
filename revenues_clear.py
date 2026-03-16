@@ -41,12 +41,17 @@ def main():
     df_clean, report = clean_distributor(df)
     df_clean = check_dates(df_clean)
     df_clean.to_csv("dataset/cleaned_revenues_per_day.csv", index=False)
-    
+
+    onlyfilms = (
+        df_clean[["title"]]
+        .drop_duplicates()
+        .sort_values("title")
+    )
+    onlyfilms.to_csv("dataset/onlyfilms.csv", index=False)
 
     print("Report:")
     for k, v in report.items():
         print(f"{k}: {v}")
-
 
 if __name__ == "__main__":
     main()
