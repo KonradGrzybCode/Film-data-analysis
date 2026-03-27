@@ -103,6 +103,19 @@ A few observations from the current analysis:
 - Genre totals and average revenue per movie can lead to different conclusions.
 - Higher IMDb-rated movies tend to have higher average revenue, although the relationship is not perfectly linear.
 
+
+## Dashboard
+
+The project also includes a simple interactive dashboard built with Streamlit, based on the dimensional model stored in `films.duckdb`.
+
+To run the dashboard locally:
+
+```bash
+pip install -r requirements.txt
+streamlit run dashboard.py
+```
+To close the dashboard click in terminal: "ctrl + c"
+
 ## Repository structure
 
 ```text
@@ -112,6 +125,7 @@ Film-data-analysis/
 ├── revenues_clear.py
 ├── omdb_fetcher.py
 ├── database_create.py
+├── dashboard.py
 ├── documentation.ipynb
 ├── documentation.html
 ├── diagram_erd.png
