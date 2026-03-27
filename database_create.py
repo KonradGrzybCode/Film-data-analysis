@@ -7,16 +7,7 @@ if os.path.exists("films.duckdb"):
     os.remove("films.duckdb")
 
 con = duckdb.connect("films.duckdb")
-csvs_list = [
-    "dataset/temporary/films_success.csv", 
-    "dataset/temporary/films_success2.csv", 
-    "dataset/temporary/films_success_3.csv", 
-    "dataset/temporary/films_success4.csv"
-    ]
-omd_data = pd.DataFrame()
-for i in csvs_list:
-    df = pd.read_csv(i)
-    omd_data = pd.concat([omd_data,df])
+omd_data = pd.read_csv("dataset/films_success.csv")
 
 con.execute("CREATE SEQUENCE fact_revenue_seq START 1;")
 con.execute("""

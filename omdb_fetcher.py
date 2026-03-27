@@ -1,59 +1,106 @@
 import os
-from typing import List, Dict, Optional
+from typing import Any
 
 import pandas as pd
 import requests
 from dotenv import load_dotenv
 
-
 load_dotenv()
 
-API_LINK = "http://www.omdbapi.com/?apikey="
-raw_keys = [os.getenv(f"API_KEY_{i}") for i in range(1, 100)]
-API_KEYS = [k for k in raw_keys if k]
+
+class OMDbClientError(Exception):
+    """General OMDb/API client error."""
+
+
+class OMDbKeyExhaustedError(OMDbClientError):
+    """Raised when all API keys are exhausted or invalid."""
+
+
+class OMDbNotFoundError(OMDbClientError):
+    """Raised when movie was not found in OMDb."""
+
 
 class OMDbClient:
-    """Client for communicating with the OMDb API."""
+    BASE_URL = "https://www.omdbapi.com/"
 
-    def __init__(self, api_key: str, api_url: str = API_LINK):
-        if not api_key:
-            raise ValueError("API_KEY missing in environment variables.")
-        self.api_key = api_key
-        self.api_url = api_url
-        self.requests_count = 0
+    def __init__(self, timeout: int = 10) -> None:
+        self.api_keys = self._load_api_keys()
+        self.key_index = 0
+        self.session = requests.Session()
+        self.timeout = timeout
 
-    def set_api_key(self, api_key: str) -> None:
-        """Change the API key."""
-        self.api_key = api_key
+    @staticmethod
+    def _load_api_keys() -> list[str]:
+        keys = [os.getenv(f"API_KEY_{i}") for i in range(1, 100)]
+        keys = [key for key in keys if key]
 
-    def get_movie_data(self, title: str) -> Optional[Dict]:
-        """
-        Retrieves movie data from the OMDb API based on the title.
+        if not keys:
+            raise ValueError("No API keys found in .env file.")
 
-        :param title: Movie title
-        :return: Dictionary with data or None if not found
-        """
-        url = f"{self.api_url}{self.api_key}&t={title}"
-        try:
-            response = requests.get(url, timeout=10)
-            self.requests_count += 1
-            if response.status_code == 200 or response.status_code == 401:
-                return response.json()
-        except requests.RequestException:
-            return None
-        return None
+        return keys
+
+    @property
+    def current_api_key(self) -> str:
+        return self.api_keys[self.key_index]
+
+    def _switch_to_next_key(self) -> bool:
+        if self.key_index + 1 >= len(self.api_keys):
+            return False
+
+        self.key_index += 1
+        return True
+
+    def fetch_by_title(self, title: str) -> dict[str, Any]:
+        while True:
+            params = {
+                "apikey": self.current_api_key,
+                "t": title,
+            }
+
+            try:
+                response = self.session.get(
+                    self.BASE_URL,
+                    params=params,
+                    timeout=self.timeout,
+                )
+                data = response.json()
+            except requests.RequestException as exc:
+                raise OMDbClientError(f"Network error for {title!r}: {exc}") from exc
+            except ValueError as exc:
+                raise OMDbClientError(f"Invalid JSON for {title!r}") from exc
+
+            error_message = data.get("Error")
+
+            if error_message in {"Request limit reached!", "Invalid API key!"}:
+                if self._switch_to_next_key():
+                    continue
+                raise OMDbKeyExhaustedError("No working API keys left.")
+
+            if data.get("Response") == "True":
+                return data
+
+            if error_message == "Movie not found!":
+                raise OMDbNotFoundError(f"Movie not found: {title!r}")
+
+            raise OMDbClientError(
+                f"OMDb error for {title!r}: {error_message or 'Unknown error'}"
+            )
+
+    def close(self) -> None:
+        self.session.close()
 
 
-def save_and_exit(results, failed_titles, processed_titles, df, success_csv, failed_csv, left_csv):
-    """Save all current data and exit program."""
-    if results:
-        pd.json_normalize(results).to_csv(success_csv, index=False, encoding="utf-8")
-    if failed_titles:
-        pd.DataFrame(failed_titles, columns=["title"]).to_csv(failed_csv, index=False, encoding="utf-8")
-    left_df = df[~df["title"].isin(processed_titles)]
-    left_df.to_csv(left_csv, index=False, encoding="utf-8")
-    print("Wyczerpano wszystkie klucze API – dane zapisane.")
-    raise SystemExit
+def save_outputs(
+    results: list[dict[str, Any]],
+    failed_titles: list[str],
+    df_left: pd.DataFrame,
+    success_csv: str,
+    failed_csv: str,
+    left_csv: str,
+) -> None:
+    pd.DataFrame(results).to_csv(success_csv, index=False, encoding="utf-8")
+    pd.DataFrame({"title": failed_titles}).to_csv(failed_csv, index=False, encoding="utf-8")
+    df_left.to_csv(left_csv, index=False, encoding="utf-8")
 
 
 def process_movies(
@@ -62,76 +109,55 @@ def process_movies(
     failed_csv: str,
     left_csv: str,
     client: OMDbClient,
-    chunk_size: int = 20
+    chunk_size: int = 20,
 ) -> None:
-    """
-    Processes movie titles from a CSV file, retrieves data from the API,
-    and saves the results, errors, and remaining movies to CSV files.
-    Saves partial results every `chunk_size` successful rows.
-    """
-    df = pd.read_csv(input_csv, encoding="utf-8")
-    results: List[Dict] = []
-    failed_titles: List[str] = []
-    processed_titles: List[str] = []
+    df = pd.read_csv(input_csv, encoding="utf-8", dtype={"title": "string"})
 
-    key_index = 0
+    results: list[dict[str, Any]] = []
+    failed_titles: list[str] = []
+    processed_indices: list[int] = []
+    last_saved_success_count = 0
 
-    for idx, title in enumerate(df["title"], start=1):
-        print(f"Przetwarzanie {idx}/{len(df)}: {title}")
-        data = client.get_movie_data(title)
+    for idx, title in df["title"].items():
+        print(f"Processing {idx + 1}/{len(df)}: {title!r}")
 
-        if not data:
-            failed_titles.append(title)
-        elif data.get("Response") == "False":
-            error = data.get("Error", "")
-            if "Invalid API key" in error:
-                save_and_exit(results, failed_titles, processed_titles, df, success_csv, failed_csv, left_csv)
-            elif "Request limit reached" in error:
-                key_index += 1
-                if key_index >= len(API_KEYS):
-                    save_and_exit(results, failed_titles, processed_titles, df, success_csv, failed_csv, left_csv)
-                client.set_api_key(API_KEYS[key_index])
-                print(f"Przełączono na kolejny klucz API: {key_index+1}")
-                data = client.get_movie_data(title)
-                if data and data.get("Response") == "True" and "imdbID" in data:
-                    results.append(data)
-                    processed_titles.append(title)
-                else:
-                    failed_titles.append(title)
-            else:
-                failed_titles.append(title)
-        elif data.get("Response") == "True" and "imdbID" in data:
+        try:
+            data = client.fetch_by_title(title)
             results.append(data)
-            processed_titles.append(title)
-        else:
+        except OMDbNotFoundError:
+            failed_titles.append(title)
+        except OMDbKeyExhaustedError:
+            print("All API keys are exhausted. Saving progress...")
+            df_left = df.drop(index=processed_indices)
+            save_outputs(results, failed_titles, df_left, success_csv, failed_csv, left_csv)
+            return
+        except OMDbClientError as exc:
+            print(exc)
             failed_titles.append(title)
 
-        # Zapis co chunk_size udanych rekordów
-        if len(results) % chunk_size == 0 and results:
-            pd.json_normalize(results).to_csv(success_csv, index=False, encoding="utf-8")
-            print(f"Zapisano częściowe wyniki po {len(results)} udanych zapytaniach.")
+        processed_indices.append(idx)
 
-    # Final save
-    if results:
-        pd.json_normalize(results).to_csv(success_csv, index=False, encoding="utf-8")
-    if failed_titles:
-        pd.DataFrame(failed_titles, columns=["title"]).to_csv(failed_csv, index=False, encoding="utf-8")
-    left_df = df[~df["title"].isin(processed_titles)]
-    left_df.to_csv(left_csv, index=False, encoding="utf-8")
+        if len(results) - last_saved_success_count >= chunk_size:
+            df_left = df.drop(index=processed_indices)
+            save_outputs(results, failed_titles, df_left, success_csv, failed_csv, left_csv)
+            last_saved_success_count = len(results)
 
-    print(f"Liczba zapytań wysłanych: {client.requests_count}")
+    df_left = df.drop(index=processed_indices)
+    save_outputs(results, failed_titles, df_left, success_csv, failed_csv, left_csv)
+    print("Done.")
 
 
 if __name__ == "__main__":
-    if not API_KEYS:
-        raise SystemExit("Brak dostępnych API_KEY w pliku .env")
+    client = OMDbClient(timeout=10)
 
-    client = OMDbClient(API_KEYS[0])
-    process_movies(
-        input_csv="dataset/films_left.csv",
-        success_csv="dataset/films_success.csv",
-        failed_csv="dataset/films_failed.csv",
-        left_csv="dataset/films_leftt.csv",
-        client=client,
-        chunk_size=20
-    )
+    try:
+        process_movies(
+            input_csv="dataset/onlyfilms.csv",
+            success_csv="dataset/films_success.csv",
+            failed_csv="dataset/films_failed.csv",
+            left_csv="dataset/films_remaining.csv",
+            client=client,
+            chunk_size=20,
+        )
+    finally:
+        client.close()
